@@ -1,0 +1,11 @@
+# Exemplo de configuração para pre-commit (https://pre-commit.com)
+# Copia isto para o .pre-commit-config.yaml do teu próprio projeto para
+# correr o scanner automaticamente antes de cada commit.
+repos:
+  - repo: local
+    hooks:
+      - id: python-security-scanner
+        name: Python Security Scanner
+        entry: python scanner_cli.py . --fail-on HIGH
+        language: system
+        pass_filenames: false

@@ -1,0 +1,2 @@
+# O core do scanner (scanner/) usa apenas a biblioteca padrão do Python (ast, re, json).
+# Sem dependências externas de propósito — menos superfície de risco, instalação instantânea.
