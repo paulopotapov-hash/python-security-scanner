@@ -1,6 +1,6 @@
 # Python Security Scanner
 
-![Tests](https://github.com/SEU_USER/python-security-scanner/actions/workflows/tests.yml/badge.svg)
+![Tests](https://github.com/paulopotapov-hash/python-security-scanner/actions/workflows/tests.yml/badge.svg)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 
 Ferramenta de análise estática (mini SAST — Static Application Security Testing) para projetos Python. Analisa código via AST em vez de correspondência de texto, deteta padrões de código com risco de segurança conhecido, e gera um relatório com score de 0 a 100.
@@ -25,8 +25,6 @@ Ficheiros analisados: 1 (ignorados: 0)
 Resumo: 1 critical, 1 high, 1 medium, 0 low
 Score: 63/100
 ```
-
-Demonstração: [adicionar link após o deploy]
 
 ## Por que via AST e não regex sobre texto bruto
 
