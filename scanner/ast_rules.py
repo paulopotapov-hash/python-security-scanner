@@ -34,6 +34,36 @@ class SecurityVisitor(ast.NodeVisitor):
         self.filename = filename
         self.source_lines = source_lines
         self.findings: list[Finding] = []
+        # Rastreio de taint intraprocedural — pilha de âmbitos (módulo +
+        # uma entrada por função aninhada). Cada âmbito mapeia nome de
+        # variável -> foi construída dinamicamente (f-string, concatenação,
+        # .format(), % formatting) sem passar por um literal seguro depois.
+        # Ver `_expr_is_tainted` e `_check_sql_injection` para o porquê.
+        self.taint_stack: list[dict[str, bool]] = [{}]
+
+    def _current_scope(self) -> dict[str, bool]:
+        return self.taint_stack[-1]
+
+    def _enter_function_scope(self) -> None:
+        # Copia superficial em vez de âmbito vazio: aproxima o comportamento
+        # de uma closure lendo uma variável tainted definida fora da função
+        # (escrever dentro da função não propaga para trás, só a leitura
+        # inicial é herdada — suficiente para o caso comum sem tentar
+        # modelar closures com precisão total).
+        self.taint_stack.append(dict(self._current_scope()))
+
+    def _exit_function_scope(self) -> None:
+        self.taint_stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._enter_function_scope()
+        self.generic_visit(node)
+        self._exit_function_scope()
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._enter_function_scope()
+        self.generic_visit(node)
+        self._exit_function_scope()
 
     def _snippet(self, lineno: int) -> str:
         if 1 <= lineno <= len(self.source_lines):
@@ -63,7 +93,46 @@ class SecurityVisitor(ast.NodeVisitor):
                     f"Possível segredo/credencial em texto simples na variável '{name}'.",
                     node,
                 )
+            # Propaga taint para deteção de SQL injection via variável
+            # intermédia (ver `_check_sql_injection`). Só variáveis simples
+            # (ast.Name) são rastreadas — atribuições a atributos/subscript
+            # ficam fora de âmbito para manter a análise previsível.
+            if isinstance(target, ast.Name):
+                self._current_scope()[target.id] = self._expr_is_tainted(node.value)
         self.generic_visit(node)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        # `query += algo` — cobre o padrão comum de construir uma query por
+        # partes. `+=`/`%=` sobre strings É concatenação/formatação, o mesmo
+        # padrão de risco do caso `BinOp` direto (`_expr_is_tainted` trata
+        # qualquer `+`/`%` como tainted independentemente do operando) — por
+        # isso o próprio operador já basta para marcar taint, sem exigir que
+        # o valor à direita seja também dinâmico.
+        if isinstance(node.target, ast.Name):
+            was_tainted = self._current_scope().get(node.target.id, False)
+            is_dynamic_op = isinstance(node.op, (ast.Add, ast.Mod))
+            self._current_scope()[node.target.id] = (
+                was_tainted or is_dynamic_op or self._expr_is_tainted(node.value)
+            )
+        self.generic_visit(node)
+
+    def _expr_is_tainted(self, value: ast.expr) -> bool:
+        """
+        Verdadeiro se a expressão foi construída dinamicamente de uma forma
+        que pode incorporar dados externos: f-string, concatenação com '+',
+        '%' formatting, ou `.format(...)`, ou referência a outra variável já
+        tainted no âmbito atual. Um literal de string puro não é tainted —
+        só a *combinação* com algo dinâmico é que é o risco.
+        """
+        if isinstance(value, ast.JoinedStr):  # f-string
+            return True
+        if isinstance(value, ast.BinOp) and isinstance(value.op, (ast.Add, ast.Mod)):
+            return True
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "format":
+            return True
+        if isinstance(value, ast.Name):
+            return self._current_scope().get(value.id, False)
+        return False
 
     @staticmethod
     def _target_name(target: ast.expr) -> str | None:
@@ -150,6 +219,23 @@ class SecurityVisitor(ast.NodeVisitor):
                     "sql-injection-risk",
                     Severity.HIGH,
                     "Query SQL construída por concatenação de strings — risco de SQL injection. Usa parâmetros (?, %s).",
+                    node,
+                )
+            elif isinstance(first_arg, ast.Name) and self._current_scope().get(first_arg.id, False):
+                # Análise de fluxo de dados intraprocedural: a query não é
+                # construída dinamicamente no próprio argumento da chamada,
+                # mas sim numa variável intermédia — ex:
+                #   query = f"SELECT * FROM users WHERE id={user_id}"
+                #   cursor.execute(query)
+                # `self._current_scope()` já sabe que `query` é tainted
+                # porque `visit_Assign`/`visit_AugAssign` propagaram isso ao
+                # longo da árvore, em ordem de execução, incluindo cadeias
+                # de várias variáveis (`a = f"..."; b = a; execute(b)`).
+                self._add(
+                    "sql-injection-risk",
+                    Severity.HIGH,
+                    f"Query SQL na variável '{first_arg.id}' foi construída dinamicamente antes desta chamada "
+                    f"(f-string, concatenação ou .format()) — risco de SQL injection. Usa parâmetros (?, %s).",
                     node,
                 )
 

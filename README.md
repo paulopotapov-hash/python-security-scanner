@@ -35,6 +35,7 @@ Este scanner analisa a árvore de sintaxe abstrata (`ast` da biblioteca padrão)
 - Verificar argumentos nomeados específicos (`shell=True`, `Loader=yaml.SafeLoader`).
 - Reconstruir o nome completo de uma chamada encadeada (`hashlib.md5`, `subprocess.run`) mesmo com imports indiretos.
 - Distinguir uma string vazia de um segredo real ao avaliar atribuições.
+- **Seguir fluxo de dados intraprocedural** para SQL injection: deteta não só `cursor.execute(f"...")` construído diretamente no argumento, mas também `query = f"..."; cursor.execute(query)` — incluindo cadeias de várias variáveis (`a = ...; b = a; execute(b)`) e `+=`. Cada âmbito de função é isolado, e reatribuir a variável a um literal seguro limpa o taint anterior. Ver `tests/test_dataflow_sql_injection.py`.
 
 Correr o próprio scanner sobre o seu código-fonte (`python scanner_cli.py ./scanner`) devolve score 100/100 — nenhum falso positivo, apesar de o código conter literalmente as palavras "password" e "secret" em nomes de constantes internas.
 
@@ -92,7 +93,7 @@ Este repositório usa-se a si próprio como exemplo: `.github/workflows/self-sca
 pytest -v --cov=scanner --cov-report=term-missing
 ```
 
-38 testes automatizados. Cada regra tem, no mínimo, um teste de deteção positiva e um teste de ausência de falso positivo (código legítimo que usa um padrão semelhante mas seguro — por exemplo, `subprocess.run` sem `shell=True`, ou uma password lida de variável de ambiente em vez de hardcoded). Inclui também testes de integração do motor completo sobre diretórios reais, incluindo tratamento de ficheiros com erros de sintaxe sem interromper a análise.
+47 testes automatizados. Cada regra tem, no mínimo, um teste de deteção positiva e um teste de ausência de falso positivo (código legítimo que usa um padrão semelhante mas seguro — por exemplo, `subprocess.run` sem `shell=True`, ou uma password lida de variável de ambiente em vez de hardcoded). Inclui também testes de integração do motor completo sobre diretórios reais, incluindo tratamento de ficheiros com erros de sintaxe sem interromper a análise.
 
 ## Estrutura do projeto
 
@@ -106,7 +107,7 @@ python-security-scanner/
 │   ├── engine.py          Motor principal — percorre o projeto e agrega resultados
 │   └── report.py          Formatação do relatório (texto e JSON)
 ├── scanner_cli.py          Interface de linha de comandos
-├── tests/                  38 testes automatizados
+├── tests/                  47 testes automatizados
 ├── .pre-commit-hooks-example.yaml
 └── .github/workflows/
     ├── tests.yml           Corre a suite de testes
@@ -115,6 +116,6 @@ python-security-scanner/
 
 ## Limitações conhecidas
 
-- Deteta apenas valores construídos diretamente no argumento da chamada (ex: `cursor.execute(f"...")`); não segue o fluxo de dados através de variáveis intermédias (ex: `query = f"..."; cursor.execute(query)` não é detetado). Uma versão mais avançada exigiria análise de fluxo de dados (data-flow analysis), não apenas percurso da árvore de sintaxe.
+- A análise de fluxo de dados é intraprocedural: segue variáveis dentro da mesma função, mas não atravessa fronteiras de função (uma função que devolve a query já construída não é rastreada até ao chamador) nem modela taint diferente por ramo condicional (`if/else` — assume o caminho de execução sequencial mais direto). Análise interprocedural completa exigiria rastreio de grafo de chamadas e é um projeto de escala diferente.
 - A regra de segredos hardcoded baseia-se em heurística de nome de variável; segredos atribuídos a nomes não convencionais não são detetados, e nomes convencionais usados para dados não sensíveis podem gerar falsos positivos pontuais.
 - Não substitui uma ferramenta SAST completa (como Bandit ou Semgrep) em ambiente de produção — é um projeto que demonstra os princípios de deteção via AST, com foco em precisão sobre um conjunto reduzido e bem testado de regras, em vez de cobertura exaustiva.
