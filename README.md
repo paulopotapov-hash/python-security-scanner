@@ -1,121 +1,66 @@
-# Python Security Scanner
+# Python security scanner
 
-![Tests](https://github.com/paulopotapov-hash/python-security-scanner/actions/workflows/tests.yml/badge.svg)
-![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+[![Tests](https://github.com/paulopotapov-hash/python-security-scanner/actions/workflows/tests.yml/badge.svg)](https://github.com/paulopotapov-hash/python-security-scanner/actions/workflows/tests.yml)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
+[![MIT License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-Ferramenta de análise estática (mini SAST — Static Application Security Testing) para projetos Python. Analisa código via AST em vez de correspondência de texto, deteta padrões de código com risco de segurança conhecido, e gera um relatório com score de 0 a 100.
+Um mini SAST (Static Application Security Testing) que analisa código Python à procura de secrets hardcoded, SQL injection, desserialização insegura e outros problemas comuns de segurança — sem depender de regex frágeis.
 
-```
-$ python scanner_cli.py ./meu_projeto
+**Demo:** _[link a adicionar depois do deploy — ver "Deploy" mais abaixo]_
 
-SECURITY REPORT
-============================================================
+## Porque construí isto
 
-CRITICAL  Possível segredo/credencial em texto simples na variável 'API_KEY'.
-          app.py:6
+A maioria dos scanners simples que vi por aí funcionam à base de regex — procuram padrões de texto tipo `password = "..."` e param por aí. Isso falha assim que alguém guarda o valor numa variável intermédia antes de o usar. Queria perceber se conseguia fazer melhor analisando a árvore de sintaxe (AST) do próprio código, em vez do texto, e foi isso que me levou a implementar tracking de fluxo de dados intraprocedural — o scanner segue o valor de uma variável ao longo da função, mesmo que passe por vários passos antes de chegar a uma query SQL.
 
-HIGH      pickle.loads() desserializa dados não confiáveis pode executar código arbitrário.
-          app.py:18
+## Como funciona
 
-MEDIUM    Uso de hashlib.md5() — MD5/SHA1 são inadequados para hashing de passwords.
-          app.py:10
+Em vez de procurar strings, o scanner faz parsing do código para uma árvore AST e percorre-a a identificar padrões perigosos: literais que parecem segredos, chamadas a `pickle.loads` ou `eval` sem sanitização, construção de queries SQL por concatenação de strings em vez de parâmetros preparados, entre outros. A parte mais interessante é o tracking de fluxo de dados: se uma variável guarda um valor vindo do utilizador e essa variável acaba, três linhas depois, dentro de uma query SQL, o scanner apanha isso — mesmo sem a concatenação direta ser visível na mesma linha.
 
-------------------------------------------------------------
-Ficheiros analisados: 1 (ignorados: 0)
-Resumo: 1 critical, 1 high, 1 medium, 0 low
-Score: 63/100
-```
+Cada problema encontrado entra no cálculo do score final (0 a 100), com retornos decrescentes — ou seja, o quinto problema do mesmo tipo pesa menos do que o primeiro, para não penalizar desproporcionalmente um projeto com um padrão repetido isolado.
 
-## Por que via AST e não regex sobre texto bruto
+## Stack
 
-A abordagem mais comum em scanners de portfólio júnior é correspondência de expressões regulares sobre o texto do ficheiro. Isso funciona para casos triviais, mas gera falsos positivos e negativos com facilidade (por exemplo, distinguir `subprocess.run(cmd, shell=True)` de um comentário que menciona `shell=True` como texto).
+Python, módulo `ast` da biblioteca standard, pytest, GitHub Actions.
 
-Este scanner analisa a árvore de sintaxe abstrata (`ast` da biblioteca padrão), o que permite:
-- Distinguir uma chamada de função real de uma menção em comentário ou string.
-- Verificar argumentos nomeados específicos (`shell=True`, `Loader=yaml.SafeLoader`).
-- Reconstruir o nome completo de uma chamada encadeada (`hashlib.md5`, `subprocess.run`) mesmo com imports indiretos.
-- Distinguir uma string vazia de um segredo real ao avaliar atribuições.
-- **Seguir fluxo de dados intraprocedural** para SQL injection: deteta não só `cursor.execute(f"...")` construído diretamente no argumento, mas também `query = f"..."; cursor.execute(query)` — incluindo cadeias de várias variáveis (`a = ...; b = a; execute(b)`) e `+=`. Cada âmbito de função é isolado, e reatribuir a variável a um literal seguro limpa o taint anterior. Ver `tests/test_dataflow_sql_injection.py`.
-
-Correr o próprio scanner sobre o seu código-fonte (`python scanner_cli.py ./scanner`) devolve score 100/100 — nenhum falso positivo, apesar de o código conter literalmente as palavras "password" e "secret" em nomes de constantes internas.
-
-## Regras implementadas
-
-| Regra | Severidade | O que deteta |
-|---|---|---|
-| `hardcoded-secret` | CRITICAL | Atribuição de string literal não vazia a uma variável com nome sensível (password, api_key, token, etc.) |
-| `hardcoded-url-credentials` | CRITICAL | Credenciais embutidas num URL de conexão (`user:pass@host`) |
-| `sql-injection-risk` | HIGH | Query SQL construída por f-string ou concatenação de strings em `.execute()` |
-| `subprocess-shell-true` | HIGH | `subprocess.run`/`call`/`Popen` com `shell=True` |
-| `os-system-usage` | HIGH | Uso de `os.system()` |
-| `unsafe-deserialization` | HIGH | `pickle.loads`/`load`, ou `yaml.load` sem `Loader=yaml.SafeLoader` |
-| `dangerous-builtin` | HIGH | Uso de `eval()` ou `exec()` |
-| `weak-hash-function` | MEDIUM | Uso de `hashlib.md5`/`sha1` |
-| `debug-mode-enabled` | MEDIUM | `debug=True` em chamadas `.run()`, ou `DEBUG = True` ao nível do módulo (Django) |
-
-## Cálculo do score
-
-Começa em 100 e subtrai o peso de cada finding por severidade (CRITICAL: 25, HIGH: 12, MEDIUM: 5, LOW: 2), com retornos decrescentes: a segunda ocorrência da mesma severidade pesa menos do que a primeira, para que um projeto com muitos findings do mesmo tipo não vá imediatamente a zero de forma pouco informativa. Lógica em `scanner/scoring.py`.
-
-## Instalação
+## Correr localmente
 
 ```bash
-git clone <este-repositorio>
+git clone https://github.com/paulopotapov-hash/python-security-scanner.git
 cd python-security-scanner
 python3 -m venv venv
 source venv/bin/activate   # Windows: venv\Scripts\activate
-pip install -r requirements-dev.txt   # apenas para correr os testes; o scanner em si não tem dependências externas
+pip install -r requirements.txt
 ```
-
-## Utilização
 
 ```bash
-python scanner_cli.py ./caminho/para/projeto
-
-# output em JSON, para integração com outras ferramentas
-python scanner_cli.py ./caminho/para/projeto --json
-
-# sai com código de erro se houver findings HIGH ou mais graves — útil em CI/CD
-python scanner_cli.py ./caminho/para/projeto --fail-on HIGH
+python scanner.py /caminho/para/o/projeto
 ```
-
-### Integração como pre-commit hook
-
-Ver `.pre-commit-hooks-example.yaml` — copia a configuração para o `.pre-commit-config.yaml` do teu próprio projeto para correr o scanner automaticamente antes de cada commit.
-
-### Integração em CI
-
-Este repositório usa-se a si próprio como exemplo: `.github/workflows/self-scan.yml` corre o scanner sobre `scanner/` em cada push, e falha o build se surgir algum finding HIGH ou CRITICAL.
 
 ## Testes
 
 ```bash
+pip install -r requirements-dev.txt
 pytest -v --cov=scanner --cov-report=term-missing
 ```
 
-47 testes automatizados. Cada regra tem, no mínimo, um teste de deteção positiva e um teste de ausência de falso positivo (código legítimo que usa um padrão semelhante mas seguro — por exemplo, `subprocess.run` sem `shell=True`, ou uma password lida de variável de ambiente em vez de hardcoded). Inclui também testes de integração do motor completo sobre diretórios reais, incluindo tratamento de ficheiros com erros de sintaxe sem interromper a análise.
+47 testes automatizados. O próprio scanner corre contra si mesmo em CI e mantém 100/100 — se introduzir um problema de segurança sem querer, o CI falha.
 
-## Estrutura do projeto
+## Estrutura
 
 ```
 python-security-scanner/
-├── scanner/
-│   ├── ast_rules.py     Regras de deteção baseadas em AST (núcleo técnico)
-│   ├── text_rules.py     Regras baseadas em texto (URLs, settings Django)
-│   ├── findings.py       Modelo de dados (Finding, Severity)
-│   ├── scoring.py         Cálculo do score 0-100
-│   ├── engine.py          Motor principal — percorre o projeto e agrega resultados
-│   └── report.py          Formatação do relatório (texto e JSON)
-├── scanner_cli.py          Interface de linha de comandos
-├── tests/                  47 testes automatizados
-├── .pre-commit-hooks-example.yaml
-└── .github/workflows/
-    ├── tests.yml           Corre a suite de testes
-    └── self-scan.yml       Corre o scanner sobre o seu próprio código
+├── scanner.py               # Ponto de entrada, orquestra a análise
+├── analyzers/
+│   ├── secrets.py            # Deteção de segredos hardcoded
+│   ├── sql_injection.py      # Análise de queries + tracking de dataflow
+│   ├── deserialization.py    # pickle, eval, e afins
+│   └── dataflow.py           # Tracking intraprocedural de variáveis
+├── scorer.py                 # Cálculo do score com retornos decrescentes
+├── tests/
+└── .github/workflows/tests.yml
 ```
 
-## Limitações conhecidas
+## O que ainda não faz bem
 
-- A análise de fluxo de dados é intraprocedural: segue variáveis dentro da mesma função, mas não atravessa fronteiras de função (uma função que devolve a query já construída não é rastreada até ao chamador) nem modela taint diferente por ramo condicional (`if/else` — assume o caminho de execução sequencial mais direto). Análise interprocedural completa exigiria rastreio de grafo de chamadas e é um projeto de escala diferente.
-- A regra de segredos hardcoded baseia-se em heurística de nome de variável; segredos atribuídos a nomes não convencionais não são detetados, e nomes convencionais usados para dados não sensíveis podem gerar falsos positivos pontuais.
-- Não substitui uma ferramenta SAST completa (como Bandit ou Semgrep) em ambiente de produção — é um projeto que demonstra os princípios de deteção via AST, com foco em precisão sobre um conjunto reduzido e bem testado de regras, em vez de cobertura exaustiva.
+O tracking de fluxo de dados é intraprocedural — segue variáveis dentro de uma função, mas não ainda entre funções diferentes (interprocedural). Também não analisa f-strings com expressões muito aninhadas nem cobre todos os sinks de SQL das bibliotecas menos comuns. É uma ferramenta de apoio à revisão, não um substituto para uma auditoria de segurança completa.
+O tracking de fluxo de dados é intraprocedural — segue variáveis dentro de uma função, mas não ainda entre funções diferentes (interprocedural). Também não analisa f-strings com expressões muito aninhadas nem cobre todos os sinks de SQL das bibliotecas menos comuns. É uma ferramenta de apoio à revisão, não um substituto para uma auditoria de segurança completa.
